@@ -127,6 +127,15 @@ button:focus-visible, input:focus-visible, select:focus-visible {
   color: #625a51;
 }
 .flow-note { margin: 10px 0 0; color: #625a51; font-size: 12px; }
+.account-correction {
+  margin-top: 12px;
+  padding-top: 10px;
+  border-top: 1px solid var(--line);
+  font-size: 13px;
+}
+.account-correction summary { color: var(--green); cursor: pointer; font-weight: 650; }
+.account-correction p { margin: 8px 0 0; }
+.account-correction .text-btn { margin-top: 4px; padding-left: 0; }
 
 .summary {
   margin: 8px 16px 0;

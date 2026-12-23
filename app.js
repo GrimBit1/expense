@@ -176,7 +176,7 @@ async function load() {
   }
   state.categories = BUILTINS.concat(custom);
   const expenses = Array.isArray(saved.expenses)
-    ? saved.expenses.filter(Boolean).map((entry) => ({ account: "cash", ...entry, type: "expense" }))
+    ? saved.expenses.filter(Boolean).map((entry) => ({ ...entry, account: entry.account ?? "bank", type: "expense" }))
     : [];
   const movements = Array.isArray(saved.movements) ? saved.movements : [];
   state.entries = expenses.concat(movements.filter((entry) => entry?.type !== "expense")).filter(isValidEntry);
@@ -467,10 +467,11 @@ function render() {
   const data = getMonthData();
   monthLabel.textContent = monthTitle();
   monthEyebrow.textContent = eyebrowForMonth();
-  main.replaceChildren(...[cashFlowCard(data.cashFlow), summaryCard(data), categoryStrip(data), listSection(data)].filter(Boolean));
+  const cashExpenseCount = data.monthExpenses.filter((entry) => entry.account === "cash").length;
+  main.replaceChildren(...[cashFlowCard(data.cashFlow, cashExpenseCount), summaryCard(data), categoryStrip(data), listSection(data)].filter(Boolean));
 }
 
-function cashFlowCard(flow) {
+function cashFlowCard(flow, cashExpenseCount) {
   const amounts = (rows) => rows.flatMap(([label, amount]) => [
     el("dt", {}, [label]),
     el("dd", {}, [formatMoney(amount)]),
@@ -490,7 +491,34 @@ function cashFlowCard(flow) {
       ...(flow.adjustment === null ? [] : [["Balance adjustments", flow.adjustment]]),
     ])),
     el("p", { class: "flow-note" }, ["Cash and bank balances carry into next month."]),
+    cashExpenseCount ? el("details", { class: "account-correction" }, [
+      el("summary", {}, ["Correct expense accounts"]),
+      el("p", {}, [`This moves ${countLabel(cashExpenseCount)} marked Cash in ${monthName()} to Bank. It won’t change balance entries or other transactions.`]),
+      el("button", { type: "button", class: "text-btn", "data-action": "move-cash-expenses" }, ["Move Cash expenses to Bank"]),
+      el("p", { class: "error", role: "alert" }),
+    ]) : null,
   ]);
+}
+
+async function moveCashExpensesToBank(button) {
+  if (saving) return;
+  const monthKey = currentMonthKey();
+  let moved = 0;
+  const entries = state.entries.map((entry) => {
+    if (entry.type !== "expense" || entry.account !== "cash" || entry.date.slice(0, 7) !== monthKey) return entry;
+    moved++;
+    return { ...entry, account: "bank" };
+  });
+  if (!moved) return;
+  const errorField = button.closest("details").querySelector(".error");
+  errorField.textContent = "";
+  button.disabled = true;
+  if (await commitLedger({ entries }, errorField)) {
+    render();
+    showToast(`Moved ${countLabel(moved)} to Bank`);
+  } else {
+    button.disabled = false;
+  }
 }
 
 function summaryCard(data) {
@@ -1022,6 +1050,7 @@ main.addEventListener("click", (event) => {
   if (action) {
     if (action.dataset.action === "budget") openBudget();
     if (action.dataset.action === "share") shareMonth();
+    if (action.dataset.action === "move-cash-expenses") moveCashExpensesToBank(action);
     return;
   }
   const filter = event.target.closest("[data-filter]");
