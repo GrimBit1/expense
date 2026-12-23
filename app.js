@@ -1,4 +1,6 @@
 const STORAGE_KEY = "month-expenses-v1";
+const BACKUP_FORMAT = "expense-tracker-backup";
+const BACKUP_VERSION = 1;
 
 const ACCOUNTS = { cash: "Cash", bank: "Bank account" };
 const ENTRY_TYPES = {
@@ -67,6 +69,13 @@ const fab = document.getElementById("add-btn");
 const backdrop = document.getElementById("backdrop");
 const expenseSheet = document.getElementById("expense-sheet");
 const budgetSheet = document.getElementById("budget-sheet");
+const backupSheet = document.getElementById("backup-sheet");
+const sheets = [expenseSheet, budgetSheet, backupSheet];
+const backupOpen = document.getElementById("backup-open");
+const backupFile = document.getElementById("backup-file");
+const backupPreview = document.getElementById("backup-preview");
+const backupError = document.getElementById("backup-error");
+const backupRestore = document.getElementById("backup-restore");
 const monthLabel = document.getElementById("month-label");
 const monthEyebrow = document.getElementById("month-eyebrow");
 const sheetTitle = document.getElementById("sheet-title");
@@ -100,6 +109,7 @@ let toastTimer = 0;
 let ledgerDB;
 let useLedgerDB = false;
 let saving = false;
+let pendingBackup = null;
 
 function openLedgerDB() {
   return new Promise((resolve, reject) => {
@@ -131,7 +141,7 @@ function isValidCustom(category) {
   return true;
 }
 
-function isValidEntry(entry) {
+function isValidEntry(entry, categories = state.categories) {
   return Boolean(
     entry &&
       typeof entry.id === "string" &&
@@ -139,7 +149,7 @@ function isValidEntry(entry) {
       (entry.type === "balance" ? entry.amount >= 0 : entry.amount > 0) &&
       Object.hasOwn(ENTRY_TYPES, entry.type) &&
       Object.hasOwn(ACCOUNTS, entry.account) &&
-      (entry.type !== "expense" || state.categories.some((category) => category.id === entry.category)) &&
+      (entry.type !== "expense" || categories.some((category) => category.id === entry.category)) &&
       /^\d{4}-\d{2}-\d{2}$/.test(entry.date)
   );
 }
@@ -179,7 +189,8 @@ async function load() {
     ? saved.expenses.filter(Boolean).map((entry) => ({ ...entry, account: entry.account ?? "bank", type: "expense" }))
     : [];
   const movements = Array.isArray(saved.movements) ? saved.movements : [];
-  state.entries = expenses.concat(movements.filter((entry) => entry?.type !== "expense")).filter(isValidEntry);
+  state.entries = expenses.concat(movements.filter((entry) => entry?.type !== "expense"))
+    .filter((entry) => isValidEntry(entry));
   state.budgets = {};
   if (saved.budgets && typeof saved.budgets === "object") {
     for (const [key, value] of Object.entries(saved.budgets)) {
@@ -188,13 +199,17 @@ async function load() {
   }
 }
 
-async function persist({ entries, budgets, categories }) {
-  const data = {
+function ledgerData({ entries, budgets, categories }) {
+  return {
     expenses: entries.filter((entry) => entry.type === "expense"),
     movements: entries.filter((entry) => entry.type !== "expense"),
     budgets,
     categories: categories.filter((category) => !category.builtin),
   };
+}
+
+async function persist(ledger) {
+  const data = ledgerData(ledger);
   if (!useLedgerDB) {
     try {
       localStorage.setItem(STORAGE_KEY, JSON.stringify(data));
@@ -718,7 +733,7 @@ function unlockAppHeight() {
 
 function openSheet(sheet) {
   lockAppHeight();
-  for (const item of [expenseSheet, budgetSheet]) {
+  for (const item of sheets) {
     item.classList.remove("open");
     item.setAttribute("aria-hidden", "true");
     item.scrollTop = 0;
@@ -736,16 +751,15 @@ function openSheet(sheet) {
 
 function closeSheets() {
   if (saving) return;
-  expenseSheet.classList.remove("open");
-  budgetSheet.classList.remove("open");
-  expenseSheet.setAttribute("aria-hidden", "true");
-  budgetSheet.setAttribute("aria-hidden", "true");
+  const wasBackupOpen = backupSheet.classList.contains("open");
   backdrop.classList.remove("open");
   fab.classList.remove("hidden");
   app.classList.remove("sheet-open");
   main.inert = false;
   topbar.inert = false;
-  for (const sheet of [expenseSheet, budgetSheet]) {
+  for (const sheet of sheets) {
+    sheet.classList.remove("open");
+    sheet.setAttribute("aria-hidden", "true");
     sheet.style.bottom = "";
     sheet.style.maxHeight = "";
     sheet.scrollTop = 0;
@@ -757,6 +771,11 @@ function closeSheets() {
   formError.textContent = "";
   budgetError.textContent = "";
   resetNewCategory();
+  if (wasBackupOpen) {
+    backupFile.value = "";
+    resetRestorePreview();
+    backupOpen.focus({ preventScroll: true });
+  }
 }
 
 function updateEntryFields() {
@@ -809,6 +828,111 @@ function openBudget() {
   clearBudgetBtn.hidden = !existing;
   openSheet(budgetSheet);
   focusField(budgetInput, { select: Boolean(existing) });
+}
+
+function resetRestorePreview() {
+  pendingBackup = null;
+  backupPreview.textContent = "";
+  backupError.textContent = "";
+  backupRestore.hidden = true;
+}
+
+function openBackup() {
+  if (saving) return;
+  resetRestorePreview();
+  openSheet(backupSheet);
+  document.getElementById("backup-download").focus({ preventScroll: true });
+}
+
+function downloadBackup() {
+  const date = new Date();
+  const backup = { format: BACKUP_FORMAT, version: BACKUP_VERSION, exportedAt: date.toISOString(), data: ledgerData(state) };
+  const file = new Blob([JSON.stringify(backup, null, 2)], { type: "application/json" });
+  const url = URL.createObjectURL(file);
+  const link = el("a", { href: url, download: `expense-tracker-backup-${formatISODate(date)}.json` });
+  backupSheet.append(link);
+  link.click();
+  link.remove();
+  setTimeout(() => URL.revokeObjectURL(url), 30000);
+}
+
+function readBackup(backup) {
+  if (backup?.format !== BACKUP_FORMAT) throw new Error("Choose an Expense Tracker backup file.");
+  if (backup.version !== BACKUP_VERSION) throw new Error("This backup version isn’t supported by this app.");
+  const { data } = backup;
+  const invalid = () => { throw new Error("This backup contains invalid or incomplete data. Nothing was restored."); };
+  if (!data || !Array.isArray(data.expenses) || !Array.isArray(data.movements) || !Array.isArray(data.categories) ||
+      !data.budgets || typeof data.budgets !== "object" || Array.isArray(data.budgets)) invalid();
+
+  const ids = new Set();
+  const categories = [...BUILTINS];
+  for (const category of data.categories) {
+    if (!isValidCustom(category) || ids.has(category.id)) invalid();
+    ids.add(category.id);
+    categories.push({ id: category.id, label: category.label, color: category.color, builtin: false });
+  }
+
+  const entries = [];
+  ids.clear();
+  for (const [items, expenses] of [[data.expenses, true], [data.movements, false]]) {
+    for (const entry of items) {
+      if (!isValidEntry(entry, categories) || (entry.type === "expense") !== expenses || ids.has(entry.id) ||
+          typeof entry.date !== "string" || (entry.note != null && typeof entry.note !== "string") ||
+          (entry.createdAt != null && (!Number.isSafeInteger(entry.createdAt) || entry.createdAt < 0))) invalid();
+      const { id, type, account, amount, date, category, note, createdAt } = entry;
+      ids.add(id);
+      entries.push({ id, type, account, amount, date, note: note ?? "", createdAt: createdAt ?? 0,
+        ...(expenses ? { category } : {}) });
+    }
+  }
+
+  const budgets = {};
+  for (const [month, amount] of Object.entries(data.budgets)) {
+    if (!/^\d{4}-\d{2}$/.test(month) || !Number.isInteger(amount) || amount <= 0) invalid();
+    budgets[month] = amount;
+  }
+  return { entries, budgets, categories };
+}
+
+async function previewBackup() {
+  resetRestorePreview();
+  const file = backupFile.files[0];
+  if (!file) return;
+  const stillSelected = () => backupSheet.classList.contains("open") && backupFile.files[0] === file;
+  let contents;
+  try {
+    contents = JSON.parse(await file.text());
+  } catch {
+    if (stillSelected()) backupError.textContent = "Couldn’t read this file. Choose a valid JSON backup.";
+    return;
+  }
+  if (!stillSelected()) return;
+  try {
+    pendingBackup = readBackup(contents);
+    const transactions = pendingBackup.entries.length;
+    const budgets = Object.keys(pendingBackup.budgets).length;
+    const categories = pendingBackup.categories.length - BUILTINS.length;
+    backupPreview.textContent = `Ready to restore: ${transactions} transactions, ${budgets} monthly budgets, ${categories} custom categories.`;
+    backupRestore.hidden = false;
+  } catch (error) {
+    backupError.textContent = error.message;
+  }
+}
+
+async function restoreBackup() {
+  if (!pendingBackup || saving) return;
+  backupError.textContent = "";
+  backupFile.disabled = true;
+  backupRestore.disabled = true;
+  const restored = await commitLedger(pendingBackup, backupError);
+  backupFile.disabled = false;
+  backupRestore.disabled = false;
+  if (!restored) return;
+  state.filter = "all";
+  closeSheets();
+  render();
+  main.scrollTop = 0;
+  showToast("Backup restored");
 }
 
 function showToast(message) {
@@ -964,8 +1088,8 @@ function shiftMonth(delta) {
 }
 
 function placeSheetAboveKeyboard() {
-  const open = [expenseSheet, budgetSheet].find((sheet) => sheet.classList.contains("open"));
-  for (const sheet of [expenseSheet, budgetSheet]) {
+  const open = sheets.find((sheet) => sheet.classList.contains("open"));
+  for (const sheet of sheets) {
     if (sheet !== open) {
       sheet.style.bottom = "";
       sheet.style.maxHeight = "";
@@ -993,6 +1117,11 @@ document.getElementById("next-month").addEventListener("click", () => shiftMonth
 fab.addEventListener("click", openAdd);
 document.getElementById("sheet-close").addEventListener("click", closeSheets);
 document.getElementById("budget-close").addEventListener("click", closeSheets);
+backupOpen.addEventListener("click", openBackup);
+document.getElementById("backup-close").addEventListener("click", closeSheets);
+document.getElementById("backup-download").addEventListener("click", downloadBackup);
+backupFile.addEventListener("change", previewBackup);
+backupRestore.addEventListener("click", restoreBackup);
 backdrop.addEventListener("click", closeSheets);
 expenseSheet.addEventListener("submit", saveEntry);
 budgetSheet.addEventListener("submit", saveBudget);

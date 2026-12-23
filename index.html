@@ -24,6 +24,7 @@
         <div class="month-block">
           <p class="eyebrow" id="month-eyebrow">This month</p>
           <h1 id="month-label">November 2026</h1>
+          <button type="button" class="text-btn" id="backup-open">Backup &amp; restore</button>
         </div>
         <button type="button" class="icon-btn" id="next-month" aria-label="Next month">
           <svg width="18" height="18" viewBox="0 0 18 18" fill="none" aria-hidden="true">
@@ -126,6 +127,24 @@
         <button type="submit" class="primary">Save budget</button>
         <button type="button" class="danger" id="clear-budget" hidden>Remove budget</button>
       </form>
+
+      <section class="sheet" id="backup-sheet" role="dialog" aria-modal="true" aria-hidden="true" aria-labelledby="backup-title">
+        <div class="handle"></div>
+        <div class="sheet-head">
+          <h2 id="backup-title">Backup &amp; restore</h2>
+          <button type="button" class="text-btn" id="backup-close">Close</button>
+        </div>
+        <p class="sheet-copy">Save a copy of every month’s transactions, budgets, and custom categories. The file contains your financial records, so keep it somewhere private.</p>
+        <button type="button" class="primary" id="backup-download">Download backup</button>
+        <p class="sheet-copy restore-copy" id="restore-help">To restore on this or another device, select a backup file. Restoring replaces the data in this browser; it doesn’t merge it.</p>
+        <label class="field">
+          <span>Backup file</span>
+          <input id="backup-file" type="file" accept=".json,application/json" aria-describedby="restore-help" />
+        </label>
+        <p class="sheet-copy" id="backup-preview" role="status"></p>
+        <p class="error" id="backup-error" role="alert"></p>
+        <button type="button" class="primary" id="backup-restore" hidden>Replace current data</button>
+      </section>
 
       <div class="toast" id="toast" role="status"></div>
     </div>

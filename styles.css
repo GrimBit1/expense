@@ -477,6 +477,8 @@ button:focus-visible, input:focus-visible, select:focus-visible {
   font-size: 14px;
   line-height: 1.4;
 }
+.restore-copy { margin-top: 18px; }
+#backup-preview:empty { display: none; }
 
 .field-label, .field span {
   display: block;
