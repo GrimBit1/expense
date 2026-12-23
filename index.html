@@ -7,7 +7,7 @@
     <meta name="apple-mobile-web-app-capable" content="yes" />
     <meta name="apple-mobile-web-app-status-bar-style" content="default" />
     <meta name="apple-mobile-web-app-title" content="Expenses" />
-    <meta name="description" content="Track spending for a month on your phone." />
+    <meta name="description" content="Track expenses, savings, and monthly cash flow on your phone." />
     <title>Expenses</title>
     <link rel="icon" href="favicon.svg" type="image/svg+xml" />
     <link rel="manifest" href="manifest.webmanifest" />
@@ -46,30 +46,54 @@
       <form class="sheet" id="expense-sheet" role="dialog" aria-modal="true" aria-hidden="true" aria-labelledby="sheet-title">
         <div class="handle"></div>
         <div class="sheet-head">
-          <h2 id="sheet-title">Add expense</h2>
+          <h2 id="sheet-title">Add transaction</h2>
           <button type="button" class="text-btn" id="sheet-close">Close</button>
         </div>
+        <div class="field-pair">
+          <label class="field">
+            <span>Type</span>
+            <select id="entry-type">
+              <option value="expense">Expense</option>
+              <option value="balance">Set balance</option>
+              <option value="savings">Savings</option>
+              <option value="salary">Salary</option>
+              <option value="received">Cash received</option>
+              <option value="given">Cash given</option>
+              <option value="transfer">Transfer</option>
+            </select>
+          </label>
+          <label class="field">
+            <span id="account-label">Paid from</span>
+            <select id="entry-account">
+              <option value="cash">Cash</option>
+              <option value="bank" selected>Bank account</option>
+            </select>
+          </label>
+        </div>
+        <p class="sheet-copy" id="entry-help" hidden></p>
         <label class="amount-field">
-          <span class="field-label">Amount</span>
+          <span class="field-label" id="amount-label">Amount</span>
           <span class="amount-wrap">
             <span class="rupee" aria-hidden="true">₹</span>
-            <input id="amount" inputmode="decimal" autocomplete="off" autocorrect="off" placeholder="0" aria-label="Amount in rupees" />
+            <input id="amount" inputmode="decimal" autocomplete="off" autocorrect="off" placeholder="0" aria-labelledby="amount-label" />
           </span>
         </label>
-        <p class="field-label picker-label">Category</p>
-        <div class="cat-grid" id="cat-picker"></div>
-        <div class="new-cat">
-          <button type="button" class="text-btn" id="new-cat-toggle">New category</button>
-          <div id="new-cat-form" hidden>
-            <label class="field">
-              <span>Name</span>
-              <input id="new-cat-name" maxlength="24" placeholder="Rent, pets, school" autocomplete="off" />
-            </label>
-            <div class="color-row" id="color-row"></div>
-            <p class="error" id="cat-error" role="alert"></p>
-            <button type="button" class="primary slim" id="new-cat-save">Add category</button>
+        <div id="expense-fields">
+          <p class="field-label picker-label">Category</p>
+          <div class="cat-grid" id="cat-picker"></div>
+          <div class="new-cat">
+            <button type="button" class="text-btn" id="new-cat-toggle">New category</button>
+            <div id="new-cat-form" hidden>
+              <label class="field">
+                <span>Name</span>
+                <input id="new-cat-name" maxlength="24" placeholder="Rent, pets, school" autocomplete="off" />
+              </label>
+              <div class="color-row" id="color-row"></div>
+              <p class="error" id="cat-error" role="alert"></p>
+              <button type="button" class="primary slim" id="new-cat-save">Add category</button>
+            </div>
+            <button type="button" class="danger" id="remove-cat" hidden>Remove category</button>
           </div>
-          <button type="button" class="danger" id="remove-cat" hidden>Remove category</button>
         </div>
         <label class="field">
           <span>Note</span>
@@ -81,7 +105,7 @@
         </label>
         <p class="error" id="form-error" role="alert"></p>
         <button type="submit" class="primary" id="save-btn">Save expense</button>
-        <button type="button" class="danger" id="delete-btn" hidden>Delete expense</button>
+        <button type="button" class="danger" id="delete-btn" hidden>Delete transaction</button>
       </form>
 
       <form class="sheet" id="budget-sheet" role="dialog" aria-modal="true" aria-hidden="true" aria-labelledby="budget-title">

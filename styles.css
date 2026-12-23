@@ -28,10 +28,10 @@ body {
   -webkit-font-smoothing: antialiased;
 }
 
-button, input { font: inherit; color: inherit; }
+button, input, select { font: inherit; color: inherit; }
 button { cursor: pointer; -webkit-tap-highlight-color: transparent; }
 button:active { transform: scale(0.98); }
-button:focus-visible, input:focus-visible {
+button:focus-visible, input:focus-visible, select:focus-visible {
   outline: 2px solid var(--green);
   outline-offset: 2px;
 }
@@ -91,6 +91,42 @@ button:focus-visible, input:focus-visible {
   -webkit-overflow-scrolling: touch;
 }
 .app.sheet-open .scroll { overflow: hidden; }
+
+.flow-card {
+  margin: 8px 16px 12px;
+  padding: 18px;
+  border-radius: 24px;
+  background: var(--card);
+}
+.flow-card h2 { color: #35584c; }
+.flow-total {
+  margin: 4px 0 12px;
+  color: #143f34;
+  font: 600 clamp(32px, 9vw, 44px) / 1.1 var(--serif);
+  overflow-wrap: anywhere;
+}
+.flow-card dl {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) minmax(0, auto);
+  gap: 6px 12px;
+  margin: 0;
+  font-size: 14px;
+}
+.flow-card dd {
+  margin: 0;
+  text-align: right;
+  font-weight: 650;
+  font-variant-numeric: tabular-nums;
+  overflow-wrap: anywhere;
+}
+.flow-card .flow-accounts { font-size: 16px; }
+.flow-card .flow-breakdown {
+  margin-top: 12px;
+  padding-top: 12px;
+  border-top: 1px solid var(--line);
+  color: #625a51;
+}
+.flow-note { margin: 10px 0 0; color: #625a51; font-size: 12px; }
 
 .summary {
   margin: 8px 16px 0;
@@ -300,10 +336,11 @@ button:focus-visible, input:focus-visible {
   font-variant-numeric: tabular-nums;
   letter-spacing: -0.02em;
 }
+.expense-amount.incoming { color: var(--green); }
 
 .empty {
   margin: 12px 20px 0;
-  padding: 36px 12px 12px;
+  padding: 36px 12px calc(108px + env(safe-area-inset-bottom));
   text-align: center;
 }
 .empty-mark {
@@ -511,8 +548,13 @@ button:focus-visible, input:focus-visible {
 .swatch-btn[aria-pressed="true"] { border-color: var(--ink); }
 .primary.slim { height: 46px; margin-top: 12px; }
 
+.field-pair {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 10px;
+}
 .field { display: block; margin-top: 14px; }
-.field input {
+.field input, .field select {
   width: 100%;
   margin-top: 6px;
   padding: 14px;
@@ -521,6 +563,7 @@ button:focus-visible, input:focus-visible {
   background: #f6f1ea;
   font-size: 16px;
 }
+.field select { padding-inline: 8px; }
 
 .error {
   margin: 10px 0 0;

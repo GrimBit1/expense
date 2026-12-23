@@ -1,5 +1,16 @@
 const STORAGE_KEY = "month-expenses-v1";
 
+const ACCOUNTS = { cash: "Cash", bank: "Bank account" };
+const ENTRY_TYPES = {
+  expense: { label: "Expense", effect: -1, accountLabel: "Paid from" },
+  balance: { label: "Set balance", effect: 0, accountLabel: "Account", help: "Enter the actual balance you have on this date. Earlier transactions stay in your history and aren’t deducted again." },
+  savings: { label: "Savings", effect: 1, accountLabel: "Add to", help: "Add new money to savings. To enter what you already have, use Set balance." },
+  salary: { label: "Salary", effect: 1, accountLabel: "Received in" },
+  received: { label: "Cash received", effect: 1, accountLabel: "Received in" },
+  given: { label: "Cash given", effect: -1, accountLabel: "Paid from" },
+  transfer: { label: "Transfer", effect: 0, accountLabel: "From" },
+};
+
 const BUILTINS = [
   { id: "food", label: "Food", color: "#E07A3D", builtin: true },
   { id: "groceries", label: "Groceries", color: "#5B7F45", builtin: true },
@@ -33,7 +44,7 @@ const CATEGORY_COLORS = [
 
 const now = new Date();
 const state = {
-  expenses: [],
+  entries: [],
   budgets: {},
   categories: [],
   year: now.getFullYear(),
@@ -59,6 +70,12 @@ const budgetSheet = document.getElementById("budget-sheet");
 const monthLabel = document.getElementById("month-label");
 const monthEyebrow = document.getElementById("month-eyebrow");
 const sheetTitle = document.getElementById("sheet-title");
+const typeInput = document.getElementById("entry-type");
+const accountInput = document.getElementById("entry-account");
+const accountLabel = document.getElementById("account-label");
+const entryHelp = document.getElementById("entry-help");
+const expenseFields = document.getElementById("expense-fields");
+const amountLabel = document.getElementById("amount-label");
 const amountInput = document.getElementById("amount");
 const noteInput = document.getElementById("note");
 const dateInput = document.getElementById("date");
@@ -80,6 +97,29 @@ const clearBudgetBtn = document.getElementById("clear-budget");
 const toast = document.getElementById("toast");
 
 let toastTimer = 0;
+let ledgerDB;
+let useLedgerDB = false;
+let saving = false;
+
+function openLedgerDB() {
+  return new Promise((resolve, reject) => {
+    const request = indexedDB.open(STORAGE_KEY, 1);
+    request.onupgradeneeded = () => request.result.createObjectStore("ledger");
+    request.onsuccess = () => resolve(request.result);
+    request.onerror = () => reject(request.error);
+  });
+}
+
+function accessLedgerDB(data) {
+  return new Promise((resolve, reject) => {
+    const writing = data !== undefined;
+    const transaction = ledgerDB.transaction("ledger", writing ? "readwrite" : "readonly");
+    const store = transaction.objectStore("ledger");
+    const request = writing ? store.put(data, STORAGE_KEY) : store.get(STORAGE_KEY);
+    transaction.oncomplete = () => resolve(request.result);
+    transaction.onabort = () => reject(transaction.error);
+  });
+}
 
 function isValidCustom(category) {
   if (!category || typeof category.id !== "string" || !/^[a-z0-9-]{1,40}$/.test(category.id)) return false;
@@ -91,23 +131,36 @@ function isValidCustom(category) {
   return true;
 }
 
-function isValidExpense(expense) {
+function isValidEntry(entry) {
   return Boolean(
-    expense &&
-      typeof expense.id === "string" &&
-      Number.isInteger(expense.amount) &&
-      expense.amount > 0 &&
-      state.categories.some((category) => category.id === expense.category) &&
-      /^\d{4}-\d{2}-\d{2}$/.test(expense.date)
+    entry &&
+      typeof entry.id === "string" &&
+      Number.isSafeInteger(entry.amount) &&
+      (entry.type === "balance" ? entry.amount >= 0 : entry.amount > 0) &&
+      Object.hasOwn(ENTRY_TYPES, entry.type) &&
+      Object.hasOwn(ACCOUNTS, entry.account) &&
+      (entry.type !== "expense" || state.categories.some((category) => category.id === entry.category)) &&
+      /^\d{4}-\d{2}-\d{2}$/.test(entry.date)
   );
 }
 
-function load() {
+async function load() {
   let saved = {};
   try {
-    saved = JSON.parse(localStorage.getItem(STORAGE_KEY) || "{}");
+    saved = JSON.parse(localStorage.getItem(STORAGE_KEY) || "{}") || {};
   } catch {
-    saved = {};
+    // The alternate store may still be available.
+  }
+  try {
+    ledgerDB = await openLedgerDB();
+    const alternate = await accessLedgerDB();
+    if (alternate) {
+      saved = alternate;
+      useLedgerDB = true;
+    }
+  } catch {
+    ledgerDB?.close();
+    ledgerDB = undefined;
   }
   const custom = [];
   const seen = new Set();
@@ -122,7 +175,11 @@ function load() {
     });
   }
   state.categories = BUILTINS.concat(custom);
-  state.expenses = Array.isArray(saved.expenses) ? saved.expenses.filter(isValidExpense) : [];
+  const expenses = Array.isArray(saved.expenses)
+    ? saved.expenses.filter(Boolean).map((entry) => ({ account: "cash", ...entry, type: "expense" }))
+    : [];
+  const movements = Array.isArray(saved.movements) ? saved.movements : [];
+  state.entries = expenses.concat(movements.filter((entry) => entry?.type !== "expense")).filter(isValidEntry);
   state.budgets = {};
   if (saved.budgets && typeof saved.budgets === "object") {
     for (const [key, value] of Object.entries(saved.budgets)) {
@@ -131,12 +188,43 @@ function load() {
   }
 }
 
-function persist() {
-  localStorage.setItem(STORAGE_KEY, JSON.stringify({
-    expenses: state.expenses,
-    budgets: state.budgets,
-    categories: state.categories.filter((category) => !category.builtin),
-  }));
+async function persist({ entries, budgets, categories }) {
+  const data = {
+    expenses: entries.filter((entry) => entry.type === "expense"),
+    movements: entries.filter((entry) => entry.type !== "expense"),
+    budgets,
+    categories: categories.filter((category) => !category.builtin),
+  };
+  if (!useLedgerDB) {
+    try {
+      localStorage.setItem(STORAGE_KEY, JSON.stringify(data));
+      return;
+    } catch (error) {
+      if (!ledgerDB) throw error;
+    }
+  }
+  await accessLedgerDB(data);
+  useLedgerDB = true;
+}
+
+async function commitLedger(changes, errorField) {
+  if (saving) return false;
+  saving = true;
+  try {
+    await persist({ ...state, ...changes });
+    Object.assign(state, changes);
+    return true;
+  } catch (error) {
+    console.warn("Could not save expense tracker data:", error);
+    errorField.textContent = error?.name === "QuotaExceededError"
+      ? "Browser storage is full. Free up some space without clearing this tracker’s data, then retry."
+      : location.protocol === "file:"
+        ? "This browser couldn’t save data for this local file. Try opening the tracker in your usual browser."
+        : "Browser storage is unavailable. Check that site data is allowed, then retry.";
+    return false;
+  } finally {
+    saving = false;
+  }
 }
 
 function el(tag, attrs = {}, children = []) {
@@ -224,7 +312,7 @@ function eyebrowForMonth() {
   if (diff === 0) return "This month";
   if (diff === -1) return "Last month";
   if (diff === 1) return "Next month";
-  return "Spending";
+  return "Cash flow";
 }
 
 function dayLabel(iso) {
@@ -265,11 +353,11 @@ function countLabel(count) {
   return count === 1 ? "1 expense" : `${count} expenses`;
 }
 
-function parseAmount(raw) {
+function parseAmount(raw, { allowZero = false } = {}) {
   const cleaned = String(raw).replace(/,/g, "").trim();
   if (!/^\d+(\.\d+)?$/.test(cleaned)) return null;
   const cents = Math.round(Number(cleaned) * 100);
-  if (!Number.isFinite(cents) || cents <= 0 || cents > 10000000000) return null;
+  if (!Number.isFinite(cents) || cents < (allowZero ? 0 : 1) || cents > 10000000000) return null;
   return cents;
 }
 
@@ -286,16 +374,56 @@ function uid() {
   return `${Date.now().toString(36)}${Math.random().toString(36).slice(2)}`;
 }
 
+function otherAccount(account) {
+  return account === "cash" ? "bank" : "cash";
+}
+
+function compareEntries(a, b) {
+  return a.date.localeCompare(b.date) || (a.createdAt || 0) - (b.createdAt || 0);
+}
+
+function getCashFlow(entries, monthKey) {
+  const balances = { cash: 0, bank: 0 };
+  let opening = 0;
+  let adjustment = null;
+  let savings = 0;
+  let income = 0;
+  let outgoing = 0;
+  const throughMonth = entries.filter((entry) => entry.date.slice(0, 7) <= monthKey).sort(compareEntries);
+  for (const { type, date, account, amount } of throughMonth) {
+    const inMonth = date.startsWith(monthKey);
+    if (type === "balance") {
+      if (inMonth) adjustment = (adjustment ?? 0) + amount - balances[account];
+      balances[account] = amount;
+    } else if (type === "transfer") {
+      balances[account] -= amount;
+      balances[otherAccount(account)] += amount;
+    } else {
+      const effect = ENTRY_TYPES[type].effect;
+      balances[account] += effect * amount;
+      if (inMonth) {
+        if (type === "savings") savings += amount;
+        else if (effect > 0) income += amount;
+        else outgoing += amount;
+      }
+    }
+    if (!inMonth) opening = balances.cash + balances.bank;
+  }
+  const { cash, bank } = balances;
+  return { cash, bank, total: cash + bank, opening, adjustment, savings, income, outgoing };
+}
+
 function getMonthData() {
   const key = currentMonthKey();
-  const monthExpenses = state.expenses
-    .filter((expense) => expense.date.slice(0, 7) === key)
-    .sort((a, b) => b.date.localeCompare(a.date) || (b.createdAt || 0) - (a.createdAt || 0));
+  const monthEntries = state.entries
+    .filter((entry) => entry.date.slice(0, 7) === key)
+    .sort((a, b) => compareEntries(b, a));
+  const monthExpenses = monthEntries.filter((entry) => entry.type === "expense");
   if (state.filter !== "all" && !monthExpenses.some((expense) => expense.category === state.filter)) {
     state.filter = "all";
   }
   const filtered = state.filter === "all"
-    ? monthExpenses
+    ? monthEntries
     : monthExpenses.filter((expense) => expense.category === state.filter);
   const total = monthExpenses.reduce((sum, expense) => sum + expense.amount, 0);
   const totals = state.categories
@@ -309,24 +437,27 @@ function getMonthData() {
     .sort((a, b) => b.total - a.total);
   return {
     monthExpenses,
+    monthEntries,
+    cashFlow: getCashFlow(state.entries, key),
     filtered,
     total,
     budget: state.budgets[key] || 0,
     totals,
-    groups: groupExpenses(filtered),
-    allGroups: groupExpenses(monthExpenses),
+    groups: groupEntries(filtered),
+    allGroups: groupEntries(monthExpenses),
   };
 }
 
-function groupExpenses(expenses) {
+function groupEntries(entries) {
   const groups = [];
-  for (const expense of expenses) {
+  for (const entry of entries) {
     const last = groups[groups.length - 1];
-    if (!last || last.date !== expense.date) {
-      groups.push({ date: expense.date, items: [expense], total: expense.amount });
+    const spent = entry.type === "expense" ? entry.amount : 0;
+    if (!last || last.date !== entry.date) {
+      groups.push({ date: entry.date, items: [entry], spent });
     } else {
-      last.items.push(expense);
-      last.total += expense.amount;
+      last.items.push(entry);
+      last.spent += spent;
     }
   }
   return groups;
@@ -336,7 +467,30 @@ function render() {
   const data = getMonthData();
   monthLabel.textContent = monthTitle();
   monthEyebrow.textContent = eyebrowForMonth();
-  main.replaceChildren(...[summaryCard(data), categoryStrip(data), listSection(data)].filter(Boolean));
+  main.replaceChildren(...[cashFlowCard(data.cashFlow), summaryCard(data), categoryStrip(data), listSection(data)].filter(Boolean));
+}
+
+function cashFlowCard(flow) {
+  const amounts = (rows) => rows.flatMap(([label, amount]) => [
+    el("dt", {}, [label]),
+    el("dd", {}, [formatMoney(amount)]),
+  ]);
+  return el("section", { class: "flow-card", "aria-labelledby": "cash-flow-title" }, [
+    el("h2", { id: "cash-flow-title", class: "summary-kicker" }, ["Monthly closing balance"]),
+    el("p", { class: "flow-total" }, [formatMoney(flow.total)]),
+    el("dl", { class: "flow-accounts" }, amounts([
+      [ACCOUNTS.cash, flow.cash],
+      [ACCOUNTS.bank, flow.bank],
+    ])),
+    el("dl", { class: "flow-breakdown" }, amounts([
+      ["Carried in", flow.opening],
+      ["Savings added", flow.savings],
+      ["Income received", flow.income],
+      ["Money out", flow.outgoing],
+      ...(flow.adjustment === null ? [] : [["Balance adjustments", flow.adjustment]]),
+    ])),
+    el("p", { class: "flow-note" }, ["Cash and bank balances carry into next month."]),
+  ]);
 }
 
 function summaryCard(data) {
@@ -390,22 +544,22 @@ function categoryStrip(data) {
 }
 
 function listSection(data) {
-  const heading = state.filter === "all" ? "Expenses" : categoryById(state.filter).label;
+  const heading = state.filter === "all" ? "Activity" : categoryById(state.filter).label;
   const section = el("section", {}, [
     el("div", { class: "section-head" }, [
       el("h2", {}, [heading]),
       el("div", { class: "section-actions" }, [
         state.filter !== "all" ? el("button", { type: "button", class: "text-btn", "data-filter": "all" }, ["Show all"]) : null,
-        data.monthExpenses.length ? el("button", { type: "button", class: "text-btn", "data-action": "share" }, ["Share"]) : null,
+        data.monthExpenses.length ? el("button", { type: "button", class: "text-btn", "data-action": "share" }, ["Share expenses"]) : null,
       ]),
     ]),
   ]);
 
-  if (!data.monthExpenses.length) {
+  if (!data.monthEntries.length) {
     section.append(el("div", { class: "empty" }, [
       el("div", { class: "empty-mark" }, ["₹"]),
       el("h2", {}, ["Nothing here yet"]),
-      el("p", {}, [`No expenses in ${monthName()}. Add one, and it stays in this browser.`]),
+      el("p", {}, [`No transactions in ${monthName()}. Add savings, income, or an expense to get started.`]),
     ]));
     return section;
   }
@@ -419,33 +573,44 @@ function listSection(data) {
   for (const group of data.groups) {
     days.append(el("div", { class: "day-head" }, [
       el("h3", {}, [dayLabel(group.date)]),
-      el("span", {}, [formatMoney(group.total)]),
+      group.spent ? el("span", {}, [`${formatMoney(group.spent)} spent`]) : null,
     ]));
     const stack = el("div", { class: "stack" });
-    for (const expense of group.items) {
-      const category = categoryById(expense.category);
-      const dot = el("span", { class: "dot" }, [categoryMark(category)]);
-      dot.style.background = hexToRgba(category.color, 0.16);
-      dot.style.color = category.color;
-      const title = expense.note || category.label;
-      stack.append(el("button", {
-        type: "button",
-        class: "expense",
-        "data-expense-id": expense.id,
-        "aria-label": `Edit ${title}, ${formatMoney(expense.amount)}`,
-      }, [
-        dot,
-        el("span", { class: "expense-copy" }, [
-          el("p", { class: "expense-title" }, [title]),
-          expense.note ? el("p", { class: "expense-meta" }, [category.label]) : null,
-        ]),
-        el("span", { class: "expense-amount" }, [formatMoney(expense.amount)]),
-      ]));
-    }
+    for (const entry of group.items) stack.append(entryRow(entry));
     days.append(stack);
   }
   section.append(days);
   return section;
+}
+
+function entryRow(entry) {
+  const type = ENTRY_TYPES[entry.type];
+  const category = entry.type === "expense" ? categoryById(entry.category) : null;
+  const label = category?.label || (entry.type === "balance" ? "Balance set" : type.label);
+  const sign = type.effect > 0 ? "+" : type.effect < 0 ? "−" : "";
+  const color = category?.color || (type.effect > 0 ? "#0e6b52" : "#6e675e");
+  const mark = entry.type === "balance" ? "=" : sign || "⇄";
+  const dot = el("span", { class: "dot", "aria-hidden": "true" }, [category ? categoryMark(category) : mark]);
+  dot.style.background = hexToRgba(color, 0.16);
+  dot.style.color = color;
+  const account = entry.type === "transfer"
+    ? `${ACCOUNTS[entry.account]} → ${ACCOUNTS[otherAccount(entry.account)]}`
+    : ACCOUNTS[entry.account];
+  const title = entry.note || label;
+  const amount = sign + formatMoney(entry.amount);
+  return el("button", {
+    type: "button",
+    class: "expense",
+    "data-entry-id": entry.id,
+    "aria-label": `Edit ${title}, ${account}, ${amount}`,
+  }, [
+    dot,
+    el("span", { class: "expense-copy" }, [
+      el("p", { class: "expense-title" }, [title]),
+      el("p", { class: "expense-meta" }, [entry.note ? `${label} · ${account}` : account]),
+    ]),
+    el("span", { class: type.effect > 0 ? "expense-amount incoming" : "expense-amount" }, [amount]),
+  ]);
 }
 
 function renderCategoryPicker() {
@@ -542,6 +707,7 @@ function openSheet(sheet) {
 }
 
 function closeSheets() {
+  if (saving) return;
   expenseSheet.classList.remove("open");
   budgetSheet.classList.remove("open");
   expenseSheet.setAttribute("aria-hidden", "true");
@@ -559,47 +725,52 @@ function closeSheets() {
   unlockAppHeight();
   if (window.scrollY) window.scrollTo(0, 0);
   draft.deleteArmed = false;
-  deleteBtn.textContent = "Delete expense";
+  deleteBtn.textContent = "Delete transaction";
   formError.textContent = "";
   budgetError.textContent = "";
   resetNewCategory();
 }
 
-function openAdd() {
-  draft.mode = "add";
-  draft.id = null;
-  draft.category = "food";
-  draft.deleteArmed = false;
-  sheetTitle.textContent = "Add expense";
-  saveBtn.textContent = "Save expense";
-  deleteBtn.hidden = true;
-  amountInput.value = "";
-  noteInput.value = "";
-  dateInput.value = defaultDate();
-  formError.textContent = "";
-  resetNewCategory();
-  renderCategoryPicker();
-  openSheet(expenseSheet);
-  focusField(amountInput);
+function updateEntryFields() {
+  const type = typeInput.value;
+  const isExpense = type === "expense";
+  const { label, accountLabel: accountCaption, help } = ENTRY_TYPES[type];
+  accountLabel.textContent = accountCaption;
+  amountLabel.textContent = type === "balance" ? "Actual balance" : "Amount";
+  expenseFields.hidden = !isExpense;
+  entryHelp.textContent = type === "transfer"
+    ? `To ${ACCOUNTS[otherAccount(accountInput.value)]}. Your total balance stays the same.`
+    : help || "";
+  entryHelp.hidden = !entryHelp.textContent;
+  saveBtn.textContent = draft.mode === "edit" ? "Save changes" : type === "balance" ? label : `Save ${label.toLowerCase()}`;
+  noteInput.placeholder = isExpense ? "Lunch, rent, cab" : "Optional details";
+  placeSheetAboveKeyboard();
 }
 
-function openEdit(expense) {
-  draft.mode = "edit";
-  draft.id = expense.id;
-  draft.category = expense.category;
+function openAdd() {
+  openEntry();
+}
+
+function openEntry(entry) {
+  draft.mode = entry ? "edit" : "add";
+  draft.id = entry?.id ?? null;
+  draft.category = entry?.category || "food";
   draft.deleteArmed = false;
-  sheetTitle.textContent = "Edit expense";
-  saveBtn.textContent = "Save changes";
-  deleteBtn.hidden = false;
-  deleteBtn.textContent = "Delete expense";
-  amountInput.value = formatInputAmount(expense.amount);
-  noteInput.value = expense.note || "";
-  dateInput.value = expense.date;
+  sheetTitle.textContent = entry ? "Edit transaction" : "Add transaction";
+  deleteBtn.hidden = !entry;
+  deleteBtn.textContent = "Delete transaction";
+  typeInput.value = entry?.type || "expense";
+  accountInput.value = entry?.account || "bank";
+  amountInput.value = entry ? formatInputAmount(entry.amount) : "";
+  noteInput.value = entry?.note || "";
+  dateInput.value = entry?.date || defaultDate();
   formError.textContent = "";
   resetNewCategory();
   renderCategoryPicker();
+  updateEntryFields();
   openSheet(expenseSheet);
-  focusField(amountInput, { select: true });
+  if (entry) focusField(amountInput, { select: true });
+  else focusField(typeInput);
 }
 
 function openBudget() {
@@ -656,11 +827,13 @@ async function shareMonth() {
   }
 }
 
-function saveExpense(event) {
+async function saveEntry(event) {
   event.preventDefault();
-  const cents = parseAmount(amountInput.value);
+  const type = typeInput.value;
+  const isBalance = type === "balance";
+  const cents = parseAmount(amountInput.value, { allowZero: isBalance });
   if (cents == null) {
-    formError.textContent = "Enter an amount greater than zero.";
+    formError.textContent = isBalance ? "Enter the actual balance, or 0 if the account is empty." : "Enter an amount greater than zero.";
     amountInput.focus();
     return;
   }
@@ -669,36 +842,34 @@ function saveExpense(event) {
     dateInput.focus();
     return;
   }
-  const note = noteInput.value.trim().slice(0, 80);
-  if (draft.mode === "add") {
-    state.expenses.push({
-      id: uid(),
-      amount: cents,
-      category: draft.category,
-      note,
-      date: dateInput.value,
-      createdAt: Date.now(),
-    });
-  } else {
-    const expense = state.expenses.find((item) => item.id === draft.id);
-    if (expense) {
-      expense.amount = cents;
-      expense.category = draft.category;
-      expense.note = note;
-      expense.date = dateInput.value;
-    }
-  }
-  const [year, month] = dateInput.value.split("-").map(Number);
+  const previous = state.entries.find((entry) => entry.id === draft.id);
+  const entry = {
+    id: previous?.id ?? uid(),
+    type,
+    account: accountInput.value,
+    amount: cents,
+    note: noteInput.value.trim().slice(0, 80),
+    date: dateInput.value,
+    // Keep entries made on the same day in ledger order, even after reloading.
+    createdAt: previous ? previous.createdAt ?? 0 : state.entries.reduce(
+      (timestamp, item) => Math.max(timestamp, (item.createdAt || 0) + 1), Date.now()
+    ),
+  };
+  if (entry.type === "expense") entry.category = draft.category;
+  const entries = previous
+    ? state.entries.map((item) => item === previous ? entry : item)
+    : [...state.entries, entry];
+  if (!await commitLedger({ entries }, formError)) return;
+  const [year, month] = entry.date.split("-").map(Number);
   state.year = year;
   state.month = month - 1;
   state.filter = "all";
-  persist();
   closeSheets();
   render();
   main.scrollTop = 0;
 }
 
-function saveBudget(event) {
+async function saveBudget(event) {
   event.preventDefault();
   const cents = parseAmount(budgetInput.value);
   if (cents == null) {
@@ -706,13 +877,13 @@ function saveBudget(event) {
     budgetInput.focus();
     return;
   }
-  state.budgets[currentMonthKey()] = cents;
-  persist();
+  const budgets = { ...state.budgets, [currentMonthKey()]: cents };
+  if (!await commitLedger({ budgets }, budgetError)) return;
   closeSheets();
   render();
 }
 
-function addCategory() {
+async function addCategory() {
   const label = newCatName.value.trim().replace(/\s+/g, " ");
   if (!label || label.length > 24) {
     catError.textContent = "Enter a category name up to 24 characters.";
@@ -731,25 +902,25 @@ function addCategory() {
     color: draft.newColor,
     builtin: false,
   };
-  state.categories.push(category);
+  if (!await commitLedger({ categories: [...state.categories, category] }, catError)) return;
   draft.category = category.id;
-  persist();
   resetNewCategory();
   renderCategoryPicker();
 }
 
-function removeCategory() {
+async function removeCategory() {
   const category = state.categories.find((item) => item.id === draft.category);
   if (!category || category.builtin) return;
-  if (state.expenses.some((expense) => expense.category === category.id)) {
+  if (state.entries.some((entry) => entry.type === "expense" && entry.category === category.id)) {
     catError.textContent = "This category still has expenses.";
     newCatForm.hidden = false;
     return;
   }
-  state.categories = state.categories.filter((item) => item.id !== category.id);
+  const categories = state.categories.filter((item) => item.id !== category.id);
+  newCatForm.hidden = false;
+  if (!await commitLedger({ categories }, catError)) return;
   if (state.filter === category.id) state.filter = "all";
   draft.category = "food";
-  persist();
   resetNewCategory();
   renderCategoryPicker();
   render();
@@ -795,8 +966,10 @@ fab.addEventListener("click", openAdd);
 document.getElementById("sheet-close").addEventListener("click", closeSheets);
 document.getElementById("budget-close").addEventListener("click", closeSheets);
 backdrop.addEventListener("click", closeSheets);
-expenseSheet.addEventListener("submit", saveExpense);
+expenseSheet.addEventListener("submit", saveEntry);
 budgetSheet.addEventListener("submit", saveBudget);
+typeInput.addEventListener("change", updateEntryFields);
+accountInput.addEventListener("change", updateEntryFields);
 amountInput.addEventListener("input", () => {
   sanitizeMoneyInput(amountInput);
   formError.textContent = "";
@@ -806,21 +979,23 @@ budgetInput.addEventListener("input", () => {
   budgetError.textContent = "";
 });
 
-deleteBtn.addEventListener("click", () => {
+deleteBtn.addEventListener("click", async () => {
+  if (saving) return;
   if (!draft.deleteArmed) {
     draft.deleteArmed = true;
     deleteBtn.textContent = "Tap again to delete";
     return;
   }
-  state.expenses = state.expenses.filter((expense) => expense.id !== draft.id);
-  persist();
+  const entries = state.entries.filter((entry) => entry.id !== draft.id);
+  if (!await commitLedger({ entries }, formError)) return;
   closeSheets();
   render();
 });
 
-clearBudgetBtn.addEventListener("click", () => {
-  delete state.budgets[currentMonthKey()];
-  persist();
+clearBudgetBtn.addEventListener("click", async () => {
+  const budgets = { ...state.budgets };
+  delete budgets[currentMonthKey()];
+  if (!await commitLedger({ budgets }, budgetError)) return;
   closeSheets();
   render();
 });
@@ -855,10 +1030,10 @@ main.addEventListener("click", (event) => {
     render();
     return;
   }
-  const row = event.target.closest("[data-expense-id]");
+  const row = event.target.closest("[data-entry-id]");
   if (!row) return;
-  const expense = state.expenses.find((item) => item.id === row.dataset.expenseId);
-  if (expense) openEdit(expense);
+  const entry = state.entries.find((item) => item.id === row.dataset.entryId);
+  if (entry) openEntry(entry);
 });
 
 document.addEventListener("keydown", (event) => {
@@ -870,5 +1045,8 @@ if (window.visualViewport) {
   window.visualViewport.addEventListener("scroll", placeSheetAboveKeyboard);
 }
 
-load();
-render();
+app.inert = true;
+load().then(() => {
+  render();
+  app.inert = false;
+});
